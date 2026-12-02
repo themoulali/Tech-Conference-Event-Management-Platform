@@ -14,7 +14,7 @@ function AttendeeDashboard() {
 
   const menuItems = [
     { label: 'Dashboard', icon: '🏠', active: true },
-    { label: 'Explore Events', icon: '🔍' },
+    { label: 'Explore Events', icon: '🔍', active: false, path: '/events' },
     { label: 'My Tickets', icon: '🎟️' },
     { label: 'Past Events', icon: '📅' },
     { label: 'My Profile', icon: '👤' },
@@ -36,7 +36,8 @@ function AttendeeDashboard() {
             <button
               key={item.label}
               type="button"
-              disabled={!item.active}
+              onClick={() => item.path && navigate(item.path)}
+              disabled={!item.active && !item.path}
               className={`flex shrink-0 items-center gap-3 rounded-lg px-4 py-3 text-left text-sm font-medium transition md:w-full ${
                 item.active
                   ? 'bg-indigo-600 text-white'

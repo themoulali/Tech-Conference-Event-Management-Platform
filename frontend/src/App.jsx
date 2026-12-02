@@ -4,6 +4,8 @@ import useAuthStore from './store/authStore';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import AttendeeDashboard from './pages/AttendeeDashboard';
+import EventDiscovery from './pages/EventDiscovery';
+import EventDetails from './pages/EventDetails';
 
 function HomeRedirect() {
   const user = useAuthStore((state) => state.user);
@@ -37,6 +39,14 @@ function App() {
         <Route
           path="/attendee/dashboard"
           element={<AttendeeDashboard />}
+        />
+        <Route
+          path="/events"
+          element={<EventDiscovery />}
+        />
+        <Route
+          path="/events/:id"
+          element={<EventDetails />}
         />
       </Route>
 
