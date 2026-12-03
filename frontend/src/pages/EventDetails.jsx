@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../lib/api';
+import socket from '../lib/socket';
+import SeatSelection from '../components/SeatSelection';
 
 function EventDetails() {
   const { id } = useParams();
@@ -40,6 +42,18 @@ function EventDetails() {
 
     return () => controller.abort();
   }, [id]);
+
+  useEffect(() => {
+    if (!event?._id) return;
+
+    socket.connect();
+    socket.emit('join-event', event._id);
+
+    return () => {
+      socket.emit('leave-event', event._id);
+      socket.disconnect();
+    };
+  }, [event?._id]);
 
   const formatDate = (date) =>
     new Date(date).toLocaleDateString('en-IN', {
@@ -157,6 +171,7 @@ function EventDetails() {
               ))}
             </div>
           </section>
+          <SeatSelection />
 
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
             <h2 className="text-2xl font-bold text-slate-900">
