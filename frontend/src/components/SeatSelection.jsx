@@ -1,12 +1,12 @@
-
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import api from '../lib/api';
 import socket from '../lib/socket';
 import useAuthStore from '../store/authStore';
 
-function SeatSelection() {
+function SeatSelection({ event }) {
   const { id: eventId } = useParams();
+  const navigate = useNavigate();
   const user = useAuthStore((state) => state.user);
 
   const [ticketTiers, setTicketTiers] = useState([]);
@@ -14,47 +14,47 @@ function SeatSelection() {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [processingSeat, setProcessingSeat] = useState(null);
-  const [activeHold, setActiveHold] = useState(null);
-  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [activeHolds, setActiveHolds] = useState([]);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [bookingProcessing, setBookingProcessing] = useState(false);
+  const [bookingError, setBookingError] = useState('');
+
+  const MAX_SEATS_PER_BOOKING = 6;
 
   const fetchSeats = useCallback(async () => {
     try {
-      setError('');
-
       const response = await api.get(`/seats/${eventId}`);
       const tiers = response.data.ticketTiers || [];
 
+      setError('');
       setTicketTiers(tiers);
 
-      // Restore this attendee's active hold if one exists.
-      const existingHold = tiers
-        .flatMap((tier) =>
-          tier.seats.map((seat) => ({
-            ...seat,
+      // Restore all active holds belonging to this attendee.
+      const existingHolds = tiers.flatMap((tier) =>
+        tier.seats
+          .filter(
+            (seat) =>
+              seat.status === 'held' &&
+              seat.heldBy === user?.id &&
+              seat.holdExpiresAt &&
+              new Date(seat.holdExpiresAt).getTime() > Date.now()
+          )
+          .map((seat) => ({
+            seatId: seat._id,
+            seatNumber: seat.seatNumber,
             ticketTierId: tier._id,
             ticketTierName: tier.name,
+            price: tier.price,
+            holdExpiresAt: seat.holdExpiresAt,
           }))
-        )
-        .find(
-          (seat) =>
-            seat.status === 'held' &&
-            seat.heldBy === user?.id &&
-            seat.holdExpiresAt &&
-            new Date(seat.holdExpiresAt).getTime() > Date.now()
-        );
+      );
 
-      if (existingHold) {
-        setActiveHold({
-          seatId: existingHold._id,
-          seatNumber: existingHold.seatNumber,
-          ticketTierName: existingHold.ticketTierName,
-          holdExpiresAt: existingHold.holdExpiresAt,
-        });
-      }
+    setActiveHolds(existingHolds);
+
     } catch (err) {
       setError(
         err.response?.data?.message ||
-          'Unable to load seat availability.'
+        'Unable to load seat availability.'
       );
     } finally {
       setLoading(false);
@@ -62,7 +62,11 @@ function SeatSelection() {
   }, [eventId, user?.id]);
 
   useEffect(() => {
-    fetchSeats();
+    const loadSeats = async () => {
+      await fetchSeats();
+    };
+
+    loadSeats();
   }, [fetchSeats]);
 
   // Listen for real-time seat changes in this event room.
@@ -87,10 +91,12 @@ function SeatSelection() {
       );
 
       if (
-        updatedSeat.status !== 'held' &&
-        activeHold?.seatId === updatedSeat.seatId
+        updatedSeat.status !== 'held' ||
+        updatedSeat.heldBy !== user?.id
       ) {
-        setActiveHold(null);
+        setActiveHolds((current) =>
+          current.filter((hold) => hold.seatId !== updatedSeat.seatId)
+        );
       }
     };
 
@@ -107,29 +113,27 @@ function SeatSelection() {
       socket.off('seat-updated', handleSeatUpdated);
       socket.off('seats-refreshed', handleSeatsRefreshed);
     };
-  }, [eventId, fetchSeats, activeHold?.seatId]);
+  }, [eventId, fetchSeats, user?.id]);
 
-  // Update the active hold countdown.
+  // Keep independent countdowns for all selected seats.
   useEffect(() => {
-    if (!activeHold?.holdExpiresAt) {
-      setRemainingSeconds(0);
-      return;
-    }
+    if (activeHolds.length === 0) return undefined;
 
     const updateCountdown = () => {
-      const remaining = Math.max(
-        0,
-        Math.ceil(
-          (new Date(activeHold.holdExpiresAt).getTime() -
-            Date.now()) /
-            1000
-        )
+      const now = Date.now();
+      setCurrentTime(now);
+
+      const hasExpired = activeHolds.some(
+        (hold) => new Date(hold.holdExpiresAt).getTime() <= now
       );
 
-      setRemainingSeconds(remaining);
+      if (hasExpired) {
+        setActiveHolds((current) =>
+          current.filter(
+            (hold) => new Date(hold.holdExpiresAt).getTime() > now
+          )
+        );
 
-      if (remaining === 0) {
-        setActiveHold(null);
         fetchSeats();
       }
     };
@@ -139,17 +143,22 @@ function SeatSelection() {
     const timer = setInterval(updateCountdown, 1000);
 
     return () => clearInterval(timer);
-  }, [activeHold, fetchSeats]);
+  }, [activeHolds, fetchSeats]);
 
   const handleHoldSeat = async (seat, tier) => {
-    if (activeHold) {
-      setActionError('Release your current seat before holding another.');
+    if (activeHolds.length >= MAX_SEATS_PER_BOOKING) {
+      setActionError('You can select a maximum of 6 seats per booking.');
+      return;
+    }
+
+    if (activeHolds.some((hold) => hold.seatId === seat._id)) {
       return;
     }
 
     try {
       setProcessingSeat(seat._id);
       setActionError('');
+      setBookingError('');
 
       const response = await api.post(
         `/seats/${eventId}/${seat._id}/hold`
@@ -157,12 +166,17 @@ function SeatSelection() {
 
       const heldSeat = response.data.seat;
 
-      setActiveHold({
-        seatId: heldSeat._id,
-        seatNumber: heldSeat.seatNumber,
-        ticketTierName: tier.name,
-        holdExpiresAt: heldSeat.holdExpiresAt,
-      });
+      setActiveHolds((current) => [
+        ...current,
+        {
+          seatId: heldSeat._id,
+          seatNumber: heldSeat.seatNumber,
+          ticketTierId: tier._id,
+          ticketTierName: tier.name,
+          price: tier.price,
+          holdExpiresAt: heldSeat.holdExpiresAt,
+        },
+      ]);
 
       setTicketTiers((currentTiers) =>
         currentTiers.map((currentTier) => ({
@@ -170,11 +184,11 @@ function SeatSelection() {
           seats: currentTier.seats.map((currentSeat) =>
             currentSeat._id === heldSeat._id
               ? {
-                  ...currentSeat,
-                  status: 'held',
-                  holdExpiresAt: heldSeat.holdExpiresAt,
-                  heldBy: user?.id,
-                }
+                ...currentSeat,
+                status: 'held',
+                holdExpiresAt: heldSeat.holdExpiresAt,
+                heldBy: user?.id,
+              }
               : currentSeat
           ),
         }))
@@ -190,18 +204,21 @@ function SeatSelection() {
     }
   };
 
-  const handleReleaseSeat = async () => {
-    if (!activeHold) return;
+  const handleReleaseSeat = async (hold) => {
+    if (!hold) return;
 
     try {
-      setProcessingSeat(activeHold.seatId);
+      setProcessingSeat(hold.seatId);
       setActionError('');
 
       await api.delete(
-        `/seats/${eventId}/${activeHold.seatId}/hold`
+        `/seats/${eventId}/${hold.seatId}/hold`
       );
 
-      setActiveHold(null);
+      setActiveHolds((current) =>
+        current.filter((item) => item.seatId !== hold.seatId)
+      );
+
       await fetchSeats();
     } catch (err) {
       setActionError(
@@ -211,6 +228,85 @@ function SeatSelection() {
       await fetchSeats();
     } finally {
       setProcessingSeat(null);
+    }
+  };
+
+  const handleBooking = async (simulatePaymentFailure = false) => {
+    if (
+      activeHolds.length === 0 ||
+      bookingProcessing
+    ) {
+      return;
+    }
+
+    if (activeHolds.length > MAX_SEATS_PER_BOOKING) {
+      setBookingError('A maximum of 6 seats can be booked at once.');
+      return;
+    }
+
+    const now = Date.now();
+
+    const expired = activeHolds.some(
+      (hold) =>
+        new Date(hold.holdExpiresAt).getTime() <= now
+    );
+
+    if (expired) {
+      setBookingError(
+        'One or more seat holds have expired. Please select your seats again.'
+      );
+      setActiveHolds((current) =>
+        current.filter(
+          (hold) =>
+            new Date(hold.holdExpiresAt).getTime() > now
+        )
+      );
+      await fetchSeats();
+      return;
+    }
+
+    try {
+      setBookingProcessing(true);
+      setBookingError('');
+      setActionError('');
+
+      const response = await api.post('/bookings', {
+        eventId,
+        seatIds: activeHolds.map((hold) => hold.seatId),
+        paymentMethod: 'mock',
+        simulatePaymentFailure,
+      });
+
+      const result = response.data.data;
+
+      navigate('/booking/confirmation', {
+        state: {
+          booking: result.booking,
+          tickets: result.tickets,
+          event: {
+            _id: event?._id,
+            title: event?.title,
+            date: event?.date,
+            startTime: event?.startTime,
+            venue: event?.venue,
+            location: event?.location,
+          },
+        },
+      });
+    } catch (err) {
+      const status = err.response?.status;
+
+      setBookingError(
+        err.response?.data?.message ||
+        'Unable to complete your booking. Please try again.'
+      );
+
+      if (status === 402 || status === 409) {
+        setActiveHolds([]);
+        await fetchSeats();
+      }
+    } finally {
+      setBookingProcessing(false);
     }
   };
 
@@ -234,9 +330,7 @@ function SeatSelection() {
         : 'cursor-not-allowed border-amber-300 bg-amber-100 text-amber-800';
     }
 
-    return activeHold
-      ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400'
-      : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-200';
+    return 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-200';
   };
 
   if (loading) {
@@ -311,33 +405,111 @@ function SeatSelection() {
         </div>
       )}
 
-      {activeHold && (
-        <div className="mt-6 rounded-xl border border-indigo-200 bg-indigo-50 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-bold text-indigo-900">
-                Your seat is temporarily held
-              </p>
-              <p className="mt-1 text-sm text-indigo-700">
-                {activeHold.ticketTierName} · {activeHold.seatNumber}
-              </p>
-            </div>
+      {activeHolds.length > 0 && (
+        <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-lg font-bold text-emerald-900">
+              Booking Summary
+            </h3>
 
-            <p className="text-2xl font-extrabold tabular-nums text-indigo-800">
-              {formatCountdown(remainingSeconds)}
-            </p>
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-800">
+              {activeHolds.length}/6 seats selected
+            </span>
           </div>
 
+          <p className="mt-3 text-sm text-emerald-900">
+            <strong>Event:</strong> {event?.title}
+          </p>
+
+          <div className="mt-4 space-y-3">
+            {activeHolds.map((hold) => {
+              const seconds = Math.max(
+                0,
+                Math.ceil(
+                  (new Date(hold.holdExpiresAt).getTime() -
+                    currentTime) / 1000
+                )
+              );
+
+              return (
+                <div
+                  key={hold.seatId}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-white p-3"
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {hold.seatNumber}
+                    </p>
+                    <p className="text-sm text-slate-600">
+                      {hold.ticketTierName} · ₹{hold.price}
+                    </p>
+                    <p className="text-xs font-medium text-indigo-700">
+                      Hold expires in {formatCountdown(seconds)}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleReleaseSeat(hold)}
+                    disabled={Boolean(processingSeat) || bookingProcessing}
+                    className="rounded-lg border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                  >
+                    Release
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 flex items-center justify-between border-t border-emerald-200 pt-4 text-lg font-bold text-emerald-900">
+            <span>Total</span>
+            <span>
+              ₹{activeHolds.reduce(
+                (total, hold) => total + Number(hold.price),
+                0
+              )}
+            </span>
+          </div>
+
+          {bookingError && (
+            <p className="mt-4 rounded-lg bg-red-100 p-3 text-sm text-red-700">
+              {bookingError}
+            </p>
+          )}
+
           <button
-            onClick={handleReleaseSeat}
-            disabled={Boolean(processingSeat)}
-            className="mt-4 rounded-lg border border-indigo-300 px-4 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+            type="button"
+            onClick={() => handleBooking(false)}
+            disabled={
+              bookingProcessing ||
+              activeHolds.length === 0 ||
+              activeHolds.some(
+                (hold) =>
+                  new Date(hold.holdExpiresAt).getTime() <= currentTime
+              )
+            }
+            className="mt-5 w-full rounded-lg bg-indigo-600 px-5 py-3 font-bold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Release seat
+            {bookingProcessing
+              ? 'Processing payment...'
+              : `Pay ₹${activeHolds.reduce(
+                (total, hold) => total + Number(hold.price),
+                0
+              )} & Confirm Booking`}
           </button>
 
-          <p className="mt-3 text-xs text-indigo-600">
-            Your hold expires automatically when the countdown reaches zero.
+          <button
+            type="button"
+            onClick={() => handleBooking(true)}
+            disabled={bookingProcessing || activeHolds.length === 0}
+            className="mt-3 w-full rounded-lg border border-red-300 bg-white px-5 py-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+          >
+            Test Failed Payment
+          </button>
+
+          <p className="mt-3 text-xs leading-5 text-emerald-800">
+            Demo payment only. All selected seats are booked together.
+            Failed payment should release all seats in this booking attempt.
           </p>
         </div>
       )}
@@ -371,8 +543,9 @@ function SeatSelection() {
 
                 const disabled =
                   seat.status !== 'available' ||
-                  Boolean(activeHold) ||
-                  Boolean(processingSeat);
+                  activeHolds.length >= MAX_SEATS_PER_BOOKING ||
+                  Boolean(processingSeat) ||
+                  bookingProcessing;
 
                 return (
                   <button

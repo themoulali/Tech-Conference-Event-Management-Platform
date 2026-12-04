@@ -171,7 +171,7 @@ function EventDetails() {
               ))}
             </div>
           </section>
-          <SeatSelection />
+          <SeatSelection event={event} />
 
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
             <h2 className="text-2xl font-bold text-slate-900">
@@ -230,13 +230,11 @@ function EventDetails() {
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled
-            className="mt-6 w-full cursor-not-allowed rounded-lg bg-slate-300 px-4 py-3 font-semibold text-slate-600"
-          >
-            Booking — Coming Soon
-          </button>
+          <div className="mt-6 rounded-lg bg-indigo-50 p-4 text-center">
+            <p className="text-sm font-semibold text-indigo-800">
+              Select an available seat to continue with booking.
+            </p>
+          </div>
           <p className="mt-3 text-center text-xs text-slate-400">
             Ticket booking will be available in the next development phase.
           </p>

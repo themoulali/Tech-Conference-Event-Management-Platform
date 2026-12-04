@@ -6,6 +6,7 @@ import Register from './pages/Register';
 import AttendeeDashboard from './pages/AttendeeDashboard';
 import EventDiscovery from './pages/EventDiscovery';
 import EventDetails from './pages/EventDetails';
+import BookingConfirmation from './pages/BookingConfirmation';
 
 function HomeRedirect() {
   const user = useAuthStore((state) => state.user);
@@ -47,6 +48,10 @@ function App() {
         <Route
           path="/events/:id"
           element={<EventDetails />}
+        />
+        <Route
+          path="/booking/confirmation"
+          element={<BookingConfirmation />}
         />
       </Route>
 
