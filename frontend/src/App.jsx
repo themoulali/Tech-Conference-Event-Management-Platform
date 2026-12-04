@@ -7,6 +7,7 @@ import AttendeeDashboard from './pages/AttendeeDashboard';
 import EventDiscovery from './pages/EventDiscovery';
 import EventDetails from './pages/EventDetails';
 import BookingConfirmation from './pages/BookingConfirmation';
+import OrganizerDashboard from './pages/OrganizerDashboard';
 
 function HomeRedirect() {
   const user = useAuthStore((state) => state.user);
@@ -58,7 +59,7 @@ function App() {
       <Route element={<ProtectedRoute allowedRoles={['organizer']} />}>
         <Route
           path="/organizer/dashboard"
-          element={<Placeholder title="Organizer Dashboard" />}
+          element={<OrganizerDashboard />}
         />
       </Route>
 
