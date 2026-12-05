@@ -52,7 +52,6 @@ function OrganizerDashboard() {
 
   const [pageError, setPageError] = useState('');
   const [dashboardError, setDashboardError] = useState('');
-  const [announcementMessage, setAnnouncementMessage] = useState('');
   const [announcementSuccess, setAnnouncementSuccess] = useState('');
   const [announcementError, setAnnouncementError] = useState('');
 
@@ -337,6 +336,20 @@ function OrganizerDashboard() {
           )}
         </section>
 
+        {selectedEventId && (
+          <div className="mb-6">
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/organizer/events/${selectedEventId}/check-in`)
+              }
+              className="rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"
+            >
+              📷 Open QR Check-in
+            </button>
+          </div>
+        )}
+
         {loadingDashboard && (
           <div className="mb-6 rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
             Loading event analytics...
@@ -601,10 +614,15 @@ function OrganizerDashboard() {
                     Message
                   </label>
                   <textarea
-                    value={announcementMessage}
-                    onChange={(event) => setAnnouncementMessage(event.target.value)}
+                    id="announcement-message"
+                    name="message"
+                    value={announcementForm.message}
+                    onChange={handleAnnouncementChange}
+                    maxLength={2000}
+                    required
                     placeholder="Write your announcement..."
                     rows={4}
+                    className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                   />
                   <p className="mt-1 text-right text-xs text-slate-400">
                     {announcementForm.message.length}/2000 characters

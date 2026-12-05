@@ -7,6 +7,7 @@ const seatRoutes = require('./routes/seatRoutes');
 const bookingRoutes = require('./routes/bookingRoutes');
 const { errorHandler } = require('./middleware/errorMiddleware');
 const organizerRoutes = require('./routes/organizerRoutes');
+const checkInRoutes = require('./routes/checkInRoutes');
 
 const app = express();
 
@@ -21,6 +22,7 @@ app.use('/api/events', eventRoutes);
 app.use('/api/seats', seatRoutes);
 app.use('/api/bookings', bookingRoutes);
 app.use('/api/organizer', organizerRoutes);
+app.use('/api/organizer', checkInRoutes);
 app.use(errorHandler);
 
 app.get('/api/health', (req, res) => {

@@ -8,6 +8,7 @@ import EventDiscovery from './pages/EventDiscovery';
 import EventDetails from './pages/EventDetails';
 import BookingConfirmation from './pages/BookingConfirmation';
 import OrganizerDashboard from './pages/OrganizerDashboard';
+import OrganizerCheckIn from './pages/OrganizerCheckIn';
 
 function HomeRedirect() {
   const user = useAuthStore((state) => state.user);
@@ -60,6 +61,10 @@ function App() {
         <Route
           path="/organizer/dashboard"
           element={<OrganizerDashboard />}
+        />
+        <Route
+          path="/organizer/events/:eventId/check-in"
+          element={<OrganizerCheckIn />}
         />
       </Route>
 
