@@ -1,4 +1,4 @@
-const os = require('node:os');
+﻿const os = require('node:os');
 
 process.env.NODE_ENV = 'test';
 process.env.TICKET_QR_SECRET = 'test-only-ticket-qr-secret-do-not-use-in-production';
@@ -121,6 +121,183 @@ afterAll(async () => {
   if (replicaSet) {
     await replicaSet.stop();
   }
+});
+
+
+test('allows an attendee to retrieve booking history and QR tickets', async () => {
+  const seat = await createHeldSeat();
+
+  const bookingResult = await createBooking({
+    eventId: event._id.toString(),
+    seatIds: [seat._id.toString()],
+    userId: attendee._id.toString(),
+  });
+
+  const token = jwt.sign(
+    { userId: attendee._id.toString() },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const response = await request(app)
+    .get('/api/bookings/my-tickets')
+    .set('Authorization', `Bearer ${token}`);
+
+  expect(response.status).toBe(200);
+  expect(response.body.success).toBe(true);
+  expect(response.body.count).toBe(1);
+
+  const returnedBooking = response.body.data[0];
+
+  expect(returnedBooking._id).toBe(
+    bookingResult.booking._id.toString()
+  );
+  expect(returnedBooking.status).toBe('confirmed');
+  expect(returnedBooking.event.title).toBe(
+    'Test Technology Conference'
+  );
+  expect(returnedBooking.tickets).toHaveLength(1);
+  expect(returnedBooking.tickets[0].status).toBe('valid');
+  expect(returnedBooking.tickets[0].qrCodeDataUrl).toMatch(
+    /^data:image\/png;base64,/
+  );
+});
+
+test('allows an attendee to cancel a booking and restores availability', async () => {
+  const seat = await createHeldSeat();
+
+  const bookingResult = await createBooking({
+    eventId: event._id.toString(),
+    seatIds: [seat._id.toString()],
+    userId: attendee._id.toString(),
+  });
+
+  const token = jwt.sign(
+    { userId: attendee._id.toString() },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const response = await request(app)
+    .patch(
+      `/api/bookings/${bookingResult.booking._id}/cancel`
+    )
+    .set('Authorization', `Bearer ${token}`);
+
+  expect(response.status).toBe(200);
+  expect(response.body.success).toBe(true);
+  expect(response.body.data.status).toBe('cancelled');
+  expect(response.body.data.cancelledTickets).toBe(1);
+  expect(response.body.data.releasedSeats).toBe(1);
+
+  const updatedBooking = await Booking.findById(
+    bookingResult.booking._id
+  );
+
+  expect(updatedBooking.status).toBe('cancelled');
+
+  const updatedTicket = await Ticket.findOne({
+    booking: bookingResult.booking._id,
+  });
+
+  expect(updatedTicket.status).toBe('cancelled');
+
+  const updatedSeat = await Seat.findById(seat._id);
+
+  expect(updatedSeat.status).toBe('available');
+  expect(updatedSeat.booking).toBeNull();
+  expect(updatedSeat.heldBy).toBeNull();
+  expect(updatedSeat.holdExpiresAt).toBeNull();
+
+  const updatedEvent = await Event.findById(event._id);
+
+  expect(updatedEvent.availableSeats).toBe(10);
+  expect(updatedEvent.ticketTiers[0].availableSeats).toBe(10);
+});
+
+test('prevents an attendee from cancelling another attendee booking', async () => {
+  const otherAttendee = await User.create({
+    name: 'Another Attendee',
+    email: 'another@example.com',
+    password: 'test-password',
+    role: 'attendee',
+  });
+
+  const seat = await createHeldSeat();
+
+  const bookingResult = await createBooking({
+    eventId: event._id.toString(),
+    seatIds: [seat._id.toString()],
+    userId: attendee._id.toString(),
+  });
+
+  const token = jwt.sign(
+    { userId: otherAttendee._id.toString() },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const response = await request(app)
+    .patch(
+      `/api/bookings/${bookingResult.booking._id}/cancel`
+    )
+    .set('Authorization', `Bearer ${token}`);
+
+  expect(response.status).toBe(404);
+  expect(response.body.success).toBe(false);
+
+  const unchangedBooking = await Booking.findById(
+    bookingResult.booking._id
+  );
+
+  expect(unchangedBooking.status).toBe('confirmed');
+});
+
+test('prevents cancellation when a ticket has already been used', async () => {
+  const seat = await createHeldSeat();
+
+  const bookingResult = await createBooking({
+    eventId: event._id.toString(),
+    seatIds: [seat._id.toString()],
+    userId: attendee._id.toString(),
+  });
+
+  await Ticket.findOneAndUpdate(
+    { booking: bookingResult.booking._id },
+    {
+      $set: {
+        status: 'used',
+        checkedInAt: new Date(),
+      },
+    }
+  );
+
+  const token = jwt.sign(
+    { userId: attendee._id.toString() },
+    process.env.JWT_SECRET,
+    { expiresIn: '1h' }
+  );
+
+  const response = await request(app)
+    .patch(
+      `/api/bookings/${bookingResult.booking._id}/cancel`
+    )
+    .set('Authorization', `Bearer ${token}`);
+
+  expect(response.status).toBe(409);
+  expect(response.body.success).toBe(false);
+
+  const unchangedBooking = await Booking.findById(
+    bookingResult.booking._id
+  );
+
+  expect(unchangedBooking.status).toBe('confirmed');
+
+  const unchangedSeat = await Seat.findById(seat._id);
+  expect(unchangedSeat.status).toBe('booked');
+
+  const unchangedEvent = await Event.findById(event._id);
+  expect(unchangedEvent.availableSeats).toBe(9);
 });
 
 describe('Booking service integration tests', () => {

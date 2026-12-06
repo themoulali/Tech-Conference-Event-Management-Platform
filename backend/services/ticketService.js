@@ -17,6 +17,18 @@ const getQrSecret = () => {
   return secret;
 };
 
+const generateQrCodeDataUrl = async (qrToken) => {
+  if (!qrToken || typeof qrToken !== 'string') {
+    throw new Error('A valid QR token is required');
+  }
+
+  return QRCode.toDataURL(qrToken, {
+    errorCorrectionLevel: 'H',
+    margin: 2,
+    width: 300,
+  });
+};
+
 /**
  * Creates a signed QR token and its QR image.
  * Call this after the ticket has been saved and has an ID.
@@ -36,11 +48,7 @@ const createTicketQr = async (ticket) => {
     { expiresIn: '365d' }
   );
 
-  const qrCodeDataUrl = await QRCode.toDataURL(qrToken, {
-    errorCorrectionLevel: 'H',
-    margin: 2,
-    width: 300,
-  });
+  const qrCodeDataUrl = await generateQrCodeDataUrl(qrToken);
 
   return {
     qrToken,
@@ -75,5 +83,6 @@ const verifyTicketQr = (token) => {
 module.exports = {
   generateTicketCode,
   createTicketQr,
+  generateQrCodeDataUrl,
   verifyTicketQr,
 };

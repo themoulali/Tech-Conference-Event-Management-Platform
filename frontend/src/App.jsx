@@ -9,6 +9,7 @@ import EventDetails from './pages/EventDetails';
 import BookingConfirmation from './pages/BookingConfirmation';
 import OrganizerDashboard from './pages/OrganizerDashboard';
 import OrganizerCheckIn from './pages/OrganizerCheckIn';
+import MyTickets from './pages/MyTickets';
 
 function HomeRedirect() {
   const user = useAuthStore((state) => state.user);
@@ -54,6 +55,10 @@ function App() {
         <Route
           path="/booking/confirmation"
           element={<BookingConfirmation />}
+        />
+        <Route
+          path="/attendee/tickets"
+          element={<MyTickets />}
         />
       </Route>
 

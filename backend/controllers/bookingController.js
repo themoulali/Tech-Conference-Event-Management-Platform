@@ -1,5 +1,9 @@
 
-const { createBooking } = require('../services/bookingService');
+const {
+  createBooking,
+  getMyBookings,
+  cancelBooking,
+} = require('../services/bookingService');
 
 const createBookingController = async (req, res, next) => {
   try {
@@ -34,6 +38,39 @@ const createBookingController = async (req, res, next) => {
   }
 };
 
+const getMyBookingsController = async (req, res, next) => {
+  try {
+    const bookings = await getMyBookings(req.user.userId);
+
+    return res.status(200).json({
+      success: true,
+      count: bookings.length,
+      data: bookings,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const cancelBookingController = async (req, res, next) => {
+  try {
+    const result = await cancelBooking({
+      bookingId: req.params.bookingId,
+      userId: req.user.userId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Booking cancelled successfully.',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createBookingController,
+  getMyBookingsController,
+  cancelBookingController,
 };

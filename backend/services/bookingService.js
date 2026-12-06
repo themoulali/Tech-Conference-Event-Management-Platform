@@ -11,6 +11,7 @@ const { processMockPayment } = require('./paymentService');
 const {
   generateTicketCode,
   createTicketQr,
+  generateQrCodeDataUrl,
 } = require('./ticketService');
 
 const MAX_SEATS_PER_BOOKING = 6;
@@ -308,6 +309,278 @@ const createBooking = async ({
   }
 };
 
+const getMyBookings = async (userId) => {
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    throw createError('Invalid user ID');
+  }
+
+  const bookings = await Booking.find({
+    attendee: userId,
+  })
+    .populate({
+      path: 'event',
+      select: 'title category date startTime endTime venue location status',
+    })
+    .sort({ createdAt: -1 })
+    .lean();
+
+  if (bookings.length === 0) {
+    return [];
+  }
+
+  const bookingIds = bookings.map((booking) => booking._id);
+
+  const tickets = await Ticket.find({
+    booking: { $in: bookingIds },
+    attendee: userId,
+  })
+    .select('+qrToken')
+    .sort({ createdAt: 1 })
+    .lean();
+
+  const ticketsByBooking = new Map();
+
+  for (const ticket of tickets) {
+    const bookingId = ticket.booking.toString();
+
+    if (!ticketsByBooking.has(bookingId)) {
+      ticketsByBooking.set(bookingId, []);
+    }
+
+    let qrCodeDataUrl = null;
+
+    // Only valid tickets should display a usable QR code.
+    if (ticket.status === 'valid' && ticket.qrToken) {
+      qrCodeDataUrl = await generateQrCodeDataUrl(ticket.qrToken);
+    }
+
+    ticketsByBooking.get(bookingId).push({
+      id: ticket._id,
+      ticketCode: ticket.ticketCode,
+      seat: ticket.seat,
+      ticketTier: ticket.ticketTier,
+      status: ticket.status,
+      issuedAt: ticket.issuedAt,
+      checkedInAt: ticket.checkedInAt,
+      qrCodeDataUrl,
+    });
+  }
+
+  return bookings.map((booking) => ({
+    ...booking,
+    tickets: ticketsByBooking.get(booking._id.toString()) || [],
+  }));
+};
+
+const cancelBooking = async ({ bookingId, userId }) => {
+  if (
+    !mongoose.Types.ObjectId.isValid(bookingId) ||
+    !mongoose.Types.ObjectId.isValid(userId)
+  ) {
+    throw createError('Invalid booking or user ID');
+  }
+
+  const session = await mongoose.startSession();
+
+  let result;
+
+  try {
+    await session.withTransaction(async () => {
+      const now = new Date();
+
+      const booking = await Booking.findOne({
+        _id: bookingId,
+        attendee: userId,
+      }).session(session);
+
+      if (!booking) {
+        throw createError('Booking not found', 404);
+      }
+
+      if (
+        booking.status !== 'confirmed' ||
+        booking.paymentStatus !== 'succeeded'
+      ) {
+        throw createError(
+          'Only confirmed, successfully paid bookings can be cancelled',
+          400
+        );
+      }
+
+      const event = await Event.findById(booking.event).session(session);
+
+      if (!event) {
+        throw createError('Event not found', 404);
+      }
+
+      const eventStart = new Date(event.date);
+      const [hours, minutes] = event.startTime.split(':').map(Number);
+
+      eventStart.setHours(hours, minutes, 0, 0);
+
+      if (eventStart <= now) {
+        throw createError(
+          'Bookings cannot be cancelled after the event has started',
+          400
+        );
+      }
+
+      const tickets = await Ticket.find({
+        booking: booking._id,
+        attendee: userId,
+        event: event._id,
+      }).session(session);
+
+      if (tickets.length !== booking.seats.length) {
+        throw createError(
+          'Booking ticket records are inconsistent. Cancellation cannot proceed.',
+          409
+        );
+      }
+
+      if (
+        tickets.some(
+          (ticket) =>
+            ticket.status !== 'valid' || ticket.checkedInAt !== null
+        )
+      ) {
+        throw createError(
+          'A booking with used, checked-in, or cancelled tickets cannot be cancelled',
+          409
+        );
+      }
+
+      const bookedSeats = await Seat.find({
+        _id: { $in: booking.seats.map((item) => item.seat) },
+        event: event._id,
+        booking: booking._id,
+        status: 'booked',
+      }).session(session);
+
+      if (bookedSeats.length !== booking.seats.length) {
+        throw createError(
+          'Booking seat records are inconsistent. Cancellation cannot proceed.',
+          409
+        );
+      }
+
+      // Count the seats belonging to each ticket tier.
+      const tierCounts = new Map();
+
+      for (const bookingSeat of booking.seats) {
+        const tierId = bookingSeat.ticketTier.toString();
+
+        tierCounts.set(
+          tierId,
+          (tierCounts.get(tierId) || 0) + 1
+        );
+      }
+
+      // Check capacity limits before restoring availability.
+      if (
+        event.availableSeats + booking.seats.length >
+        event.capacity
+      ) {
+        throw createError(
+          'Event capacity validation failed during cancellation',
+          409
+        );
+      }
+
+      for (const [tierId, count] of tierCounts) {
+        const tier = event.ticketTiers.id(tierId);
+
+        if (
+          !tier ||
+          tier.availableSeats + count > tier.capacity
+        ) {
+          throw createError(
+            'Ticket tier capacity validation failed during cancellation',
+            409
+          );
+        }
+      }
+
+      // Cancel tickets first. The check-in service only accepts valid tickets.
+      const ticketResult = await Ticket.updateMany(
+        {
+          booking: booking._id,
+          attendee: userId,
+          event: event._id,
+          status: 'valid',
+          checkedInAt: null,
+        },
+        {
+          $set: {
+            status: 'cancelled',
+          },
+        },
+        { session }
+      );
+
+      if (ticketResult.modifiedCount !== tickets.length) {
+        throw createError(
+          'Could not cancel all tickets',
+          409
+        );
+      }
+
+      // Release all seats belonging to this booking.
+      const seatResult = await Seat.updateMany(
+        {
+          _id: { $in: booking.seats.map((item) => item.seat) },
+          event: event._id,
+          booking: booking._id,
+          status: 'booked',
+        },
+        {
+          $set: {
+            status: 'available',
+            heldBy: null,
+            holdExpiresAt: null,
+            booking: null,
+          },
+        },
+        { session }
+      );
+
+      if (seatResult.modifiedCount !== booking.seats.length) {
+        throw createError(
+          'Could not release all booked seats',
+          409
+        );
+      }
+
+      // Restore event and ticket-tier availability.
+      event.availableSeats += booking.seats.length;
+
+      for (const [tierId, count] of tierCounts) {
+        const tier = event.ticketTiers.id(tierId);
+        tier.availableSeats += count;
+      }
+
+      await event.save({ session });
+
+      booking.status = 'cancelled';
+      await booking.save({ session });
+
+      result = {
+        bookingId: booking._id,
+        bookingReference: booking.bookingReference,
+        status: booking.status,
+        cancelledTickets: ticketResult.modifiedCount,
+        releasedSeats: seatResult.modifiedCount,
+      };
+    });
+
+    return result;
+  } finally {
+    await session.endSession();
+  }
+};
+
 module.exports = {
   createBooking,
+  getMyBookings,
+  cancelBooking,
 };
